@@ -1,5 +1,5 @@
 (function () {
-  const { CONFIG, Storage, API, Pronunciation, Speech, UI } = window.TransApp;
+  const { CONFIG, Storage, API, Dictionary, Pronunciation, Speech, UI } = window.TransApp;
   const { el } = UI;
 
   const state = {
@@ -16,8 +16,10 @@
     historyTimer: null,
     translateAbort: null,
     suggestAbort: null,
+    dictAbort: null,
     reqId: 0,
-    speakingTarget: null
+    speakingTarget: null,
+    activeAccentBtn: null
   };
 
   function getEffectiveSourceLang() {
@@ -105,11 +107,93 @@
     }
   }
 
-  async function runTranslate(saveImmediately = false) {
+  function handleSpeakWithAccent(text, lang, localeOverride, btnEl) {
+    if (!text) return;
+
+    if (state.activeAccentBtn === btnEl) {
+      Speech.stopSpeaking();
+      state.activeAccentBtn = null;
+      UI.clearAccentSpeaking();
+      return;
+    }
+
+    Speech.speak(text, lang, {
+      localeOverride,
+      onStart: () => {
+        state.speakingTarget = null;
+        UI.setSpeakingState(null, false);
+        UI.clearAccentSpeaking();
+        state.activeAccentBtn = btnEl;
+        btnEl.classList.add("is-speaking");
+      },
+      onEnd: () => {
+        state.activeAccentBtn = null;
+        UI.clearAccentSpeaking();
+      },
+      onError: (msg) => {
+        state.activeAccentBtn = null;
+        UI.clearAccentSpeaking();
+        UI.showToast(msg);
+      }
+    });
+  }
+
+  async function runDictLookup({ sourceText, effSource, targetText, targetLang, dictGroups, reqId }) {
+    if (state.dictAbort) state.dictAbort.abort();
+    state.dictAbort = new AbortController();
+    const signal = state.dictAbort.signal;
+
+    const lookupSourceEn = effSource === "en" && Dictionary.isSingleEnglishWord(sourceText);
+    const lookupTargetEn = targetLang === "en" && Dictionary.isSingleEnglishWord(targetText);
+
+    const quickSourceCard = Dictionary.buildCardData({
+      word: sourceText,
+      lang: effSource,
+      enData: null,
+      dictGroups
+    });
+    UI.renderDictCard("source", quickSourceCard, handleSpeakWithAccent);
+    UI.renderDictCard("target", null, handleSpeakWithAccent);
+
+    if (!lookupSourceEn && !lookupTargetEn) return;
+
+    try {
+      const [srcEnData, tgtEnData] = await Promise.all([
+        lookupSourceEn ? Dictionary.lookupEnglish(sourceText, signal) : Promise.resolve(null),
+        lookupTargetEn ? Dictionary.lookupEnglish(targetText, signal) : Promise.resolve(null)
+      ]);
+      if (reqId !== state.reqId) return;
+
+      const sourceCard = Dictionary.buildCardData({
+        word: sourceText,
+        lang: effSource,
+        enData: srcEnData,
+        dictGroups
+      });
+      const targetCard = lookupTargetEn
+        ? Dictionary.buildCardData({
+            word: targetText,
+            lang: "en",
+            enData: tgtEnData,
+            dictGroups: []
+          })
+        : null;
+
+      UI.renderDictCard("source", sourceCard, handleSpeakWithAccent);
+      UI.renderDictCard("target", targetCard, handleSpeakWithAccent);
+    } catch (err) {
+      if (err.name !== "AbortError") {
+        // Giữ nguyên dữ liệu dt=bd đã hiển thị nếu API từ điển bị nghẽn
+      }
+    }
+  }
+
+  async function runTranslate(saveImmediately = false, skipHistory = false) {
     const text = el.sourceInput.value.trim();
     const currentReqId = ++state.reqId;
 
     if (state.translateAbort) state.translateAbort.abort();
+    if (state.dictAbort) state.dictAbort.abort();
 
     if (!text) {
       state.translatedText = "";
@@ -120,17 +204,20 @@
       UI.renderSourceRomaji("");
       UI.renderSpellSuggestion("", () => {});
       UI.renderWordSuggestions([], () => {});
+      UI.renderDictCard("source", null, handleSpeakWithAccent);
+      UI.renderDictCard("target", null, handleSpeakWithAccent);
       syncTabsAndBadge();
       return;
     }
 
-    // Nếu chọn trùng ngôn ngữ thì trả nguyên văn
     if (state.sourceLang !== "auto" && state.sourceLang === state.targetLang) {
       state.translatedText = text;
       state.sourceRomaji = "";
       state.targetRomaji = "";
       UI.setLoading(false);
       UI.renderOutput(text, "");
+      UI.renderDictCard("source", null, handleSpeakWithAccent);
+      UI.renderDictCard("target", null, handleSpeakWithAccent);
       syncTabsAndBadge();
       return;
     }
@@ -149,6 +236,7 @@
       if (currentReqId !== state.reqId) return;
 
       state.detectedLang = res.detectedLang || API.detectLocalLanguage(text);
+      const effSource = state.sourceLang === "auto" ? state.detectedLang : state.sourceLang;
       if (state.sourceLang === "auto") {
         state.micLang = state.detectedLang;
       }
@@ -162,10 +250,21 @@
       UI.renderSpellSuggestion(res.spellSuggestion, applySuggestionText);
       syncTabsAndBadge();
 
-      if (saveImmediately) {
-        saveCurrentToHistory();
-      } else {
-        scheduleHistorySave();
+      runDictLookup({
+        sourceText: text,
+        effSource,
+        targetText: state.translatedText,
+        targetLang: state.targetLang,
+        dictGroups: res.dictGroups || [],
+        reqId: currentReqId
+      });
+
+      if (!skipHistory) {
+        if (saveImmediately) {
+          saveCurrentToHistory();
+        } else {
+          scheduleHistorySave();
+        }
       }
     } catch (err) {
       if (err.name === "AbortError") return;
@@ -176,7 +275,6 @@
 
   function handleSelectSource(code) {
     if (code === state.sourceLang) return;
-    // Tránh nguồn và đích trùng ngôn ngữ
     if (code !== "auto" && code === state.targetLang) {
       state.targetLang = CONFIG.TARGET_LANGS.find((l) => l.code !== code).code;
     }
@@ -237,6 +335,8 @@
 
     Speech.speak(text, lang, {
       onStart: () => {
+        state.activeAccentBtn = null;
+        UI.clearAccentSpeaking();
         state.speakingTarget = target;
         UI.setSpeakingState(target, true);
       },
@@ -344,6 +444,7 @@
         UI.renderPronResult(null);
         UI.toggleHistoryDrawer(false);
         syncTabsAndBadge();
+        runTranslate(false, true);
       },
       (id) => {
         state.history = Storage.removeHistoryItem(id);
@@ -353,7 +454,6 @@
   }
 
   function bindEvents() {
-    // Đổi Dark / Light Mode
     el.themeToggleBtn.addEventListener("click", () => {
       state.theme = state.theme === "dark" ? "light" : "dark";
       Storage.saveTheme(state.theme);
@@ -362,7 +462,6 @@
 
     el.swapLangBtn.addEventListener("click", handleSwapLangs);
 
-    // Gõ văn bản (debounce dịch + gợi ý)
     el.sourceInput.addEventListener("input", () => {
       clearTimers();
       UI.setCharCount(el.sourceInput.value.length);
@@ -385,6 +484,8 @@
       clearTimers();
       Speech.stopSpeaking();
       Speech.stopAllMic();
+      state.activeAccentBtn = null;
+      UI.clearAccentSpeaking();
       el.sourceInput.value = "";
       UI.setCharCount(0);
       UI.setDictationState(false);
@@ -394,7 +495,6 @@
       el.sourceInput.focus();
     });
 
-    // Chuyển nhanh ngôn ngữ mic khi đang ở "Phát hiện ngôn ngữ"
     el.micLangBadge.addEventListener("click", () => {
       const idx = CONFIG.SUPPORTED_CODES.indexOf(state.micLang);
       state.micLang = CONFIG.SUPPORTED_CODES[(idx + 1) % CONFIG.SUPPORTED_CODES.length];
@@ -402,17 +502,14 @@
       UI.showToast(`Mic sẽ nghe tiếng ${CONFIG.LANG_LABELS[state.micLang]}`);
     });
 
-    // 2 nút nghe + 2 nút mic
     el.sourceSpeakBtn.addEventListener("click", () => handleToggleSpeak("source"));
     el.targetSpeakBtn.addEventListener("click", () => handleToggleSpeak("target"));
     el.dictationBtn.addEventListener("click", handleToggleDictation);
     el.pronCheckBtn.addEventListener("click", handleTogglePronCheck);
 
-    // Nút trong khung kết quả phát âm
     el.pronReplayBtn.addEventListener("click", () => handleToggleSpeak("source"));
     el.pronCloseBtn.addEventListener("click", () => UI.renderPronResult(null));
 
-    // Sao chép bản dịch
     el.copyOutputBtn.addEventListener("click", async () => {
       if (!state.translatedText) return;
       try {
@@ -423,7 +520,6 @@
       }
     });
 
-    // Nhật ký 20 từ gần nhất
     el.historyToggleBtn.addEventListener("click", () => UI.toggleHistoryDrawer(true));
     el.historyCloseBtn.addEventListener("click", () => UI.toggleHistoryDrawer(false));
     el.historyBackdrop.addEventListener("click", () => UI.toggleHistoryDrawer(false));

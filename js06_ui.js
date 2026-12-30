@@ -4,6 +4,13 @@ TransApp.UI = (function () {
   const { SOURCE_LANGS, TARGET_LANGS, LANG_LABELS, MAX_CHARS } = TransApp.CONFIG;
   const escapeHtml = TransApp.Pronunciation.escapeHtml;
 
+  const SPEAKER_SVG =
+    '<svg viewBox="0 0 24 24" width="14" height="14" fill="currentColor">' +
+    '<path d="M11 5 6 9H3a1 1 0 0 0-1 1v4a1 1 0 0 0 1 1h3l5 4a1 1 0 0 0 1.6-.8V5.8A1 1 0 0 0 11 5Z"></path>' +
+    '<path d="M15.5 8.5a5 5 0 0 1 0 7" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"></path>' +
+    '<path d="M18.6 5.8a8.8 8.8 0 0 1 0 12.4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"></path>' +
+    "</svg>";
+
   const el = {
     themeToggleBtn: document.getElementById("themeToggleBtn"),
     themeIconSun: document.getElementById("themeIconSun"),
@@ -14,6 +21,7 @@ TransApp.UI = (function () {
     sourceInput: document.getElementById("sourceInput"),
     clearInputBtn: document.getElementById("clearInputBtn"),
     sourceRomaji: document.getElementById("sourceRomaji"),
+    sourceDictCard: document.getElementById("sourceDictCard"),
     spellSuggestBox: document.getElementById("spellSuggestBox"),
     spellSuggestBtn: document.getElementById("spellSuggestBtn"),
     wordSuggestList: document.getElementById("wordSuggestList"),
@@ -26,6 +34,7 @@ TransApp.UI = (function () {
     outputText: document.getElementById("outputText"),
     outputLoading: document.getElementById("outputLoading"),
     targetRomaji: document.getElementById("targetRomaji"),
+    targetDictCard: document.getElementById("targetDictCard"),
     targetSpeakBtn: document.getElementById("targetSpeakBtn"),
     copyOutputBtn: document.getElementById("copyOutputBtn"),
     pronResultPanel: document.getElementById("pronResultPanel"),
@@ -122,6 +131,103 @@ TransApp.UI = (function () {
       el.sourceRomaji.textContent = "";
       el.sourceRomaji.classList.add("hidden");
     }
+  }
+
+  function clearAccentSpeaking() {
+    document.querySelectorAll(".accent-btn.is-speaking").forEach((btn) => {
+      btn.classList.remove("is-speaking");
+    });
+  }
+
+  function renderDictCard(side, cardData, onSpeakAccent) {
+    const container = side === "source" ? el.sourceDictCard : el.targetDictCard;
+    if (!container) return;
+
+    if (!cardData) {
+      container.innerHTML = "";
+      container.classList.add("hidden");
+      return;
+    }
+
+    const posBadgesHtml = cardData.posTags
+      .map(
+        (p) =>
+          `<span class="pos-badge ${escapeHtml(p.cls)}" title="${escapeHtml(p.label)}">${escapeHtml(p.code)}</span>`
+      )
+      .join("");
+
+    let phoneticsHtml = "";
+    if (cardData.lang === "en") {
+      if (cardData.ukIpa || cardData.usIpa) {
+        const ukPart = `
+          <div class="ipa-row">
+            <button type="button" class="accent-btn uk" data-locale="en-GB" title="Nghe giọng Anh-Anh (UK)">
+              ${SPEAKER_SVG}<span>UK</span>
+            </button>
+            <span class="ipa-text">${escapeHtml(cardData.ukIpa || cardData.genericIpa || "—")}</span>
+          </div>`;
+        const usPart = `
+          <div class="ipa-row">
+            <button type="button" class="accent-btn us" data-locale="en-US" title="Nghe giọng Anh-Mỹ (US)">
+              ${SPEAKER_SVG}<span>US</span>
+            </button>
+            <span class="ipa-text">${escapeHtml(cardData.usIpa || cardData.genericIpa || "—")}</span>
+          </div>`;
+        phoneticsHtml = `<div class="dict-phonetics">${ukPart}${usPart}</div>`;
+      } else if (cardData.genericIpa) {
+        phoneticsHtml = `
+          <div class="dict-phonetics">
+            <div class="ipa-row">
+              <button type="button" class="accent-btn uk" data-locale="en-GB" title="Nghe giọng Anh-Anh (UK)">
+                ${SPEAKER_SVG}<span>UK</span>
+              </button>
+              <button type="button" class="accent-btn us" data-locale="en-US" title="Nghe giọng Anh-Mỹ (US)">
+                ${SPEAKER_SVG}<span>US</span>
+              </button>
+              <span class="ipa-text">${escapeHtml(cardData.genericIpa)}</span>
+            </div>
+          </div>`;
+      }
+    }
+
+    const groupsHtml = cardData.groups.length
+      ? `<div class="dict-groups">${cardData.groups
+          .map(
+            (g) => `
+            <div class="dict-group-row">
+              <span class="pos-badge ${escapeHtml(g.cls)}" title="${escapeHtml(g.label)}">${escapeHtml(g.code)}</span>
+              <span class="dict-group-terms">${escapeHtml(g.terms.join(", "))}</span>
+            </div>`
+          )
+          .join("")}</div>`
+      : "";
+
+    const defsHtml = cardData.enDefs.length
+      ? `<details class="dict-defs">
+          <summary>Định nghĩa tiếng Anh</summary>
+          <ul>${cardData.enDefs
+            .map((d) => `<li><strong>${escapeHtml(d.code)}:</strong> ${escapeHtml(d.definition)}</li>`)
+            .join("")}</ul>
+        </details>`
+      : "";
+
+    container.innerHTML = `
+      <div class="dict-head-row">
+        <span class="dict-word">${escapeHtml(cardData.word)}</span>
+        ${posBadgesHtml}
+      </div>
+      ${phoneticsHtml}
+      ${groupsHtml}
+      ${defsHtml}
+    `;
+
+    container.querySelectorAll(".accent-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        onSpeakAccent(cardData.word, cardData.lang, btn.dataset.locale, btn);
+      });
+    });
+
+    container.classList.remove("hidden");
   }
 
   function renderSpellSuggestion(suggestion, onApply) {
@@ -312,6 +418,8 @@ TransApp.UI = (function () {
     setLoading,
     renderOutput,
     renderSourceRomaji,
+    clearAccentSpeaking,
+    renderDictCard,
     renderSpellSuggestion,
     renderWordSuggestions,
     setSpeakingState,
