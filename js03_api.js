@@ -102,13 +102,14 @@ TransApp.API = (function () {
     return (str || "").replace(/<[^>]*>/g, "").trim();
   }
 
-  async function translateWithGoogle(text, sourceLang, targetLang, signal) {
+
+    async function translateWithGoogle(text, sourceLang, targetLang, signal) {
     const url =
       "https://translate.googleapis.com/translate_a/single" +
       "?client=gtx" +
       `&sl=${encodeURIComponent(sourceLang)}` +
       `&tl=${encodeURIComponent(targetLang)}` +
-      "&dt=t&dt=rm&dt=qc" +
+      "&dt=t&dt=rm&dt=qc&dt=bd" +
       `&q=${encodeURIComponent(text)}`;
 
     const res = await fetch(url, { signal });
@@ -127,6 +128,23 @@ TransApp.API = (function () {
         } else if (seg[0] === null && seg[1] === null) {
           if (typeof seg[2] === "string" && seg[2].trim()) targetRomaji = seg[2].trim();
           if (typeof seg[3] === "string" && seg[3].trim()) sourceRomaji = seg[3].trim();
+        }
+      }
+    }
+
+    // Nhóm loại từ & nghĩa phụ (từ data[1])
+    const dictGroups = [];
+    if (Array.isArray(data[1])) {
+      for (const group of data[1]) {
+        if (!Array.isArray(group) || typeof group[0] !== "string") continue;
+        const terms = Array.isArray(group[1])
+          ? group[1].filter((t) => typeof t === "string" && t.trim()).slice(0, 6)
+          : [];
+        if (terms.length > 0) {
+          dictGroups.push({
+            rawPos: group[0].trim(),
+            terms
+          });
         }
       }
     }
@@ -154,11 +172,11 @@ TransApp.API = (function () {
       sourceRomaji,
       targetRomaji,
       spellSuggestion,
+      dictGroups,
       provider: "google"
     };
   }
 
-  // Fallback dự phòng khi mạng chặn endpoint Google
   async function translateWithMyMemory(text, sourceLang, targetLang, signal) {
     const resolvedSource =
       sourceLang === "auto" ? detectLocalLanguage(text) : sourceLang;
@@ -170,6 +188,7 @@ TransApp.API = (function () {
         sourceRomaji: resolvedSource === "ja" && isPureKana(text) ? kanaToRomaji(text) : "",
         targetRomaji: targetLang === "ja" && isPureKana(text) ? kanaToRomaji(text) : "",
         spellSuggestion: "",
+        dictGroups: [],
         provider: "local"
       };
     }
@@ -190,6 +209,7 @@ TransApp.API = (function () {
       sourceRomaji: "",
       targetRomaji: "",
       spellSuggestion: "",
+      dictGroups: [],
       provider: "mymemory"
     };
   }
@@ -202,7 +222,8 @@ TransApp.API = (function () {
         detectedLang: sourceLang === "auto" ? detectLocalLanguage("") : sourceLang,
         sourceRomaji: "",
         targetRomaji: "",
-        spellSuggestion: ""
+        spellSuggestion: "",
+        dictGroups: []
       };
     }
 
@@ -216,7 +237,6 @@ TransApp.API = (function () {
 
     const effSource = sourceLang === "auto" ? result.detectedLang : sourceLang;
 
-    // Chỉ hiện Romaji cho tiếng Nhật (dùng kanaToRomaji làm dự phòng nếu API không trả)
     if (effSource === "ja" && !result.sourceRomaji && isPureKana(cleanText)) {
       result.sourceRomaji = kanaToRomaji(cleanText);
     } else if (effSource !== "ja") {
@@ -231,6 +251,8 @@ TransApp.API = (function () {
 
     return result;
   }
+
+
 
   // Gợi ý hoàn thành từ (tiếng Anh qua Datamuse API miễn phí, kèm lọc lịch sử nội bộ)
   async function fetchSuggestions(text, lang, historyList, signal) {

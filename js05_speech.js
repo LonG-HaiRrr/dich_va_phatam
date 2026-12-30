@@ -27,15 +27,7 @@ TransApp.Speech = (function () {
     return Boolean(SpeechRecognitionCtor);
   }
 
-  function pickVoice(locale) {
-    if (!cachedVoices.length) refreshVoices();
-    const prefix = locale.split("-")[0].toLowerCase();
-    return (
-      cachedVoices.find((v) => v.lang.toLowerCase() === locale.toLowerCase()) ||
-      cachedVoices.find((v) => v.lang.toLowerCase().startsWith(prefix)) ||
-      null
-    );
-  }
+
 
   function stopSpeaking() {
     if (isTTSSupported()) {
@@ -43,7 +35,19 @@ TransApp.Speech = (function () {
     }
   }
 
-  function speak(text, langCode, { onStart, onEnd, onError } = {}) {
+
+    function pickVoice(locale) {
+    if (!cachedVoices.length) refreshVoices();
+    const normLocale = locale.toLowerCase().replace("_", "-");
+    const prefix = normLocale.split("-")[0];
+    return (
+      cachedVoices.find((v) => v.lang.toLowerCase().replace("_", "-") === normLocale) ||
+      cachedVoices.find((v) => v.lang.toLowerCase().replace("_", "-").startsWith(prefix)) ||
+      null
+    );
+  }
+
+  function speak(text, langCode, { onStart, onEnd, onError, localeOverride } = {}) {
     if (!isTTSSupported()) {
       if (onError) onError("Trình duyệt không hỗ trợ đọc văn bản.");
       return;
@@ -52,7 +56,7 @@ TransApp.Speech = (function () {
     const clean = (text || "").trim();
     if (!clean) return;
 
-    const locale = LOCALES[langCode] || "en-US";
+    const locale = localeOverride || LOCALES[langCode] || "en-US";
     const wasSpeaking = window.speechSynthesis.speaking;
     window.speechSynthesis.cancel();
 
@@ -72,13 +76,14 @@ TransApp.Speech = (function () {
       window.speechSynthesis.speak(utter);
     };
 
-    // Chờ ngắn để tránh lỗi ngắt tiếng trên Safari/Chrome khi bấm liên tiếp
     if (wasSpeaking) {
       setTimeout(startNow, 40);
     } else {
       startNow();
     }
   }
+
+
 
   function stopAllMic() {
     if (activeRecognition) {
